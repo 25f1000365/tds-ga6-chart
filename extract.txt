@@ -1,0 +1,24 @@
+How report.json was produced
+============================
+
+An agent on a home server keeps the GA page open in a headless Chromium (Playwright) and
+notices when the chart question opens. It then opens the chart and reads the values without reading
+pixels, trying these sources in order until one yields a complete set of date codes:
+
+1. network: the JSON the chart page downloads (recorded with page.on("response")).
+2. library: the chart library's own objects in the page (Chart.js, ECharts, Plotly, Highcharts).
+3. d3: data bound to SVG nodes (element.__data__).
+4. dom: data-* attributes, aria-labels and SVG <title> text.
+5. hover: moving the mouse across the chart and reading tooltip text.
+6. llm: as a last resort, Claude reads the saved page, network data and a screenshot.
+
+Values are converted to whole dollars (exact integers unless the source had cents, rounded half-up).
+The assignment ID is read from the chart page's text or data. Answers found by several sources
+are preferred. The files are committed together and the commit permalink to report.json is submitted.
+
+Method used for this report: test
+Generated: 2026-12-14 13:55 IST
+
+The in-page probe (run with Playwright's page.evaluate on the chart page):
+
+(probe)
