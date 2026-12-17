@@ -16,9 +16,117 @@ Values are converted to whole dollars (exact integers unless the source had cent
 The assignment ID is read from the chart page's text or data. Answers found by several sources
 are preferred. The files are committed together and the commit permalink to report.json is submitted.
 
-Method used for this report: test
-Generated: 2026-12-14 13:55 IST
+Method used for this report: llm:claude
+Generated: 2026-12-18 01:44 IST
 
 The in-page probe (run with Playwright's page.evaluate on the chart page):
 
-(probe)
+// Runs inside the chart page. Reads data straight out of the chart's own objects and DOM, so values
+// are exact (no pixel reading, no rounded tooltips). Returns [{source, labels, values}] series, plus
+// any visible text that may carry the assignment ID. Every block is guarded: a missing library is skipped.
+() => {
+  const out = { series: [], texts: [] };
+  const num = v => (typeof v === "number" && isFinite(v)) ? v
+    : (v && typeof v === "object" && typeof v.y === "number") ? v.y
+    : (v && typeof v === "object" && typeof v.value === "number") ? v.value
+    : (Array.isArray(v) && typeof v[1] === "number") ? v[1]
+    : (typeof v === "string" && /^-?\d+(\.\d+)?$/.test(v.trim())) ? Number(v) : null;
+  const lab = (v, i, labels) => (v && typeof v === "object" && !Array.isArray(v) && v.x !== undefined) ? String(v.x)
+    : (Array.isArray(v) && v.length > 1) ? String(v[0])
+    : (v && typeof v === "object" && v.name !== undefined) ? String(v.name)
+    : (labels && labels[i] !== undefined) ? String(labels[i]) : null;
+  const push = (source, pairs) => {
+    const ok = pairs.filter(p => p[0] !== null && p[1] !== null);
+    if (ok.length) out.series.push({ source, labels: ok.map(p => p[0]), values: ok.map(p => p[1]) });
+  };
+
+  // Chart.js (v2-v4)
+  try {
+    const C = window.Chart;
+    if (C) {
+      const charts = C.instances ? Object.values(C.instances)
+        : Array.from(document.querySelectorAll("canvas")).map(c => C.getChart && C.getChart(c)).filter(Boolean);
+      for (const ch of charts) {
+        const d = ch.data || (ch.config && ch.config.data) || {};
+        (d.datasets || []).forEach((ds, k) =>
+          push(`chartjs:${ds.label || k}`, (ds.data || []).map((v, i) => [lab(v, i, d.labels), num(v)])));
+      }
+    }
+  } catch (e) { out.texts.push("chartjs-error " + e); }
+
+  // ECharts
+  try {
+    if (window.echarts) {
+      for (const el of document.querySelectorAll("[_echarts_instance_]")) {
+        const inst = window.echarts.getInstanceByDom(el);
+        if (!inst) continue;
+        const o = inst.getOption();
+        const axis = [].concat(o.xAxis || [], o.yAxis || []).find(a => Array.isArray(a.data)) || {};
+        const cats = (axis.data || []).map(c => (c && typeof c === "object") ? c.value : c);
+        (o.series || []).forEach((s, k) =>
+          push(`echarts:${s.name || k}`, (s.data || []).map((v, i) => [lab(v, i, cats), num(v)])));
+        if (o.title) [].concat(o.title).forEach(t => t && t.text && out.texts.push(String(t.text)));
+      }
+    }
+  } catch (e) { out.texts.push("echarts-error " + e); }
+
+  // Plotly
+  try {
+    for (const gd of document.querySelectorAll(".js-plotly-plot")) {
+      (gd.data || []).forEach((tr, k) => {
+        const xs = tr.x || [], ys = tr.y || [];
+        const horiz = tr.orientation === "h";
+        const L = horiz ? ys : xs, V = horiz ? xs : ys;
+        push(`plotly:${tr.name || k}`, Array.from(V).map((v, i) => [L[i] !== undefined ? String(L[i]) : null, num(v)]));
+      });
+      const t = gd.layout && gd.layout.title;
+      if (t) out.texts.push(String(t.text || t));
+    }
+  } catch (e) { out.texts.push("plotly-error " + e); }
+
+  // Highcharts
+  try {
+    if (window.Highcharts && window.Highcharts.charts) {
+      window.Highcharts.charts.filter(Boolean).forEach(ch => (ch.series || []).forEach((s, k) =>
+        push(`highcharts:${s.name || k}`, (s.points || s.data || []).map(p =>
+          [p.category !== undefined ? String(p.category) : (p.name || null), num(p.y)]))));
+    }
+  } catch (e) { out.texts.push("highcharts-error " + e); }
+
+  // D3 and other libraries that bind data to DOM nodes (__data__)
+  try {
+    const groups = new Map();
+    for (const el of document.querySelectorAll("svg *")) {
+      const d = el.__data__;
+      if (!d || typeof d !== "object" || Array.isArray(d)) continue;
+      const keys = Object.keys(d);
+      const lk = keys.find(k => typeof d[k] === "string");
+      const vk = keys.find(k => typeof d[k] === "number" && isFinite(d[k]));
+      if (!lk || !vk) continue;
+      const g = `${el.tagName}|${lk}|${vk}`;
+      if (!groups.has(g)) groups.set(g, new Map());
+      groups.get(g).set(String(d[lk]), d[vk]);
+    }
+    for (const [g, m] of groups) push(`d3:${g}`, Array.from(m.entries()));
+  } catch (e) { out.texts.push("d3-error " + e); }
+
+  // Plain DOM attributes and SVG <title>/aria-label text ("D01: $12,345")
+  try {
+    const pairs = [];
+    for (const el of document.querySelectorAll("[data-value], [data-revenue], [data-y]")) {
+      const v = el.getAttribute("data-value") ?? el.getAttribute("data-revenue") ?? el.getAttribute("data-y");
+      const l = el.getAttribute("data-label") ?? el.getAttribute("data-date") ?? el.getAttribute("data-code") ?? el.getAttribute("data-x");
+      pairs.push([l, num(v)]);
+    }
+    push("dom:data-attrs", pairs);
+    const labelled = [];
+    for (const el of document.querySelectorAll("[aria-label], svg title")) {
+      labelled.push(el.getAttribute("aria-label") || el.textContent || "");
+    }
+    out.texts.push(...labelled.filter(t => t && t.length < 200));
+  } catch (e) { out.texts.push("dom-error " + e); }
+
+  out.texts.push(document.title || "", (document.body && document.body.innerText || "").slice(0, 20000));
+  return out;
+}
+
